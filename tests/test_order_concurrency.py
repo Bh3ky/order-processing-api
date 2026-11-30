@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database.dependencies import get_db_session
 from app.main import app
 from app.models.inventory import Inventory
+from app.models.order import Order, OrderItem
 from app.models.product import Product
 from tests.conftest import TestSessionFactory
 
@@ -232,3 +233,90 @@ async def test_concurrent_requests_use_separate_sessions(
 
     assert [response.status_code for response in responses] == [200, 200]
     assert sessions[0] is not sessions[1]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_orders_cannot_oversell_last_unit(
+    concurrent_client: AsyncClient,
+):
+    async with TestSessionFactory() as session:
+        product = Product(
+            sku=f"OVERSELL-TEST-{uuid4()}",
+            name="Oversell Test Product",
+            price=Decimal("9.99"),
+        )
+        session.add(Inventory(product=product, quantity_available=1))
+        await session.commit()
+
+    product_id = product.id
+    inventory_reads = 0
+    both_have_read = asyncio.Event()
+    provide_session = app.dependency_overrides[get_db_session]
+
+    async def get_paused_session() -> AsyncGenerator[AsyncSession]:
+        async for session in provide_session():
+            original_execute = session.execute
+
+            async def execute_then_pause(
+                statement, *args, _execute=original_execute, **kwargs
+            ):
+                nonlocal inventory_reads
+                result = await _execute(statement, *args, **kwargs)
+
+                if statement.column_descriptions[0]["entity"] is Inventory:
+                    inventory_reads += 1
+                    if inventory_reads == 2:
+                        both_have_read.set()
+                    try:
+                        await asyncio.wait_for(both_have_read.wait(), timeout=0.5)
+                    except TimeoutError:
+                        pass  # the other request could not read yet
+
+                return result
+
+            session.execute = execute_then_pause
+            yield session
+
+    app.dependency_overrides[get_db_session] = get_paused_session
+
+    try:
+        payload = {"items": [{"product_id": str(product_id), "quantity": 1}]}
+
+        responses = await asyncio.wait_for(
+            asyncio.gather(
+                concurrent_client.post("/api/v1/orders", json=payload),
+                concurrent_client.post("/api/v1/orders", json=payload),
+            ),
+            timeout=5,
+        )
+
+        assert inventory_reads == 2
+        assert sorted(response.status_code for response in responses) == [201, 409]
+
+        async with TestSessionFactory() as session:
+            stock = await session.scalar(
+                select(Inventory.quantity_available).where(
+                    Inventory.product_id == product_id
+                )
+            )
+            items = await session.scalars(
+                select(OrderItem).where(OrderItem.product_id == product_id)
+            )
+            assert stock == 0
+            assert len(items.all()) == 1
+    finally:
+        async with TestSessionFactory() as session:
+            order_ids = (
+                await session.scalars(
+                    select(OrderItem.order_id).where(OrderItem.product_id == product_id)
+                )
+            ).all()
+            await session.execute(
+                delete(OrderItem).where(OrderItem.order_id.in_(order_ids))
+            )
+            await session.execute(delete(Order).where(Order.id.in_(order_ids)))
+            await session.execute(
+                delete(Inventory).where(Inventory.product_id == product_id)
+            )
+            await session.execute(delete(Product).where(Product.id == product_id))
+            await session.commit()

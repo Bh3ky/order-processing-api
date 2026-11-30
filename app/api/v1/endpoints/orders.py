@@ -50,8 +50,12 @@ async def create_order(
 
     products_by_id = {product.id: product for product in products}
 
-    inventory_statement = select(Inventory).where(
-        Inventory.product_id.in_(requested_ids)
+    # lock the rows until this transaction ends, so no other order can
+    # validate or deduct the same stock in the meantime
+    inventory_statement = (
+        select(Inventory)
+        .where(Inventory.product_id.in_(requested_ids))
+        .with_for_update()
     )
     inventory_result = await session.execute(inventory_statement)
     inventories = inventory_result.scalars().all()
