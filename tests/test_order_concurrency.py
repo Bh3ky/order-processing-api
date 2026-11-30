@@ -1,10 +1,15 @@
 import asyncio
+from collections.abc import AsyncGenerator
 from decimal import Decimal
 from uuid import uuid4
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy import delete, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.database.dependencies import get_db_session
+from app.main import app
 from app.models.inventory import Inventory
 from app.models.product import Product
 from tests.conftest import TestSessionFactory
@@ -201,3 +206,29 @@ async def test_second_transaction_waits_then_sees_committed_quantity():
             )
             await session.execute(delete(Product).where(Product.id == product_id))
             await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_requests_use_separate_sessions(
+    concurrent_client: AsyncClient,
+):
+    sessions: list[AsyncSession] = []
+    barrier = asyncio.Barrier(2)
+    provide_session = app.dependency_overrides[get_db_session]
+
+    async def get_tracked_session() -> AsyncGenerator[AsyncSession]:
+        async for session in provide_session():
+            sessions.append(session)
+            # neither request continues until both have a session
+            await asyncio.wait_for(barrier.wait(), timeout=5)
+            yield session
+
+    app.dependency_overrides[get_db_session] = get_tracked_session
+
+    responses = await asyncio.gather(
+        concurrent_client.get("/api/v1/health"),
+        concurrent_client.get("/api/v1/health"),
+    )
+
+    assert [response.status_code for response in responses] == [200, 200]
+    assert sessions[0] is not sessions[1]
