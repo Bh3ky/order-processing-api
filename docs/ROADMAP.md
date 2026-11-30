@@ -3,9 +3,9 @@
 **Project:** `order-processing-api`
 **Primary objective:** Build a production-minded order processing backend while developing a proper understanding of FastAPI, SQLAlchemy, PostgreSQL, transactions, concurrency, testing, and backend system design.
 
-**Current position:** Core order creation and inventory deduction are complete. We are working on database concurrency control, specifically PostgreSQL row-level locking (Phase 5).
+**Current position:** Core order creation and inventory deduction are complete. We are working on database concurrency control (Phase 5): the locking behaviour is proven in tests, and the next step is applying it to the order endpoint, test first.
 
-_Last audited against the codebase: 2026-11-05 (branch `feat/inventory-row-locking`)._
+_Last audited against the codebase: 2026-11-30 (branch `feat/inventory-row-locking`)._
 
 ## Status legend
 
@@ -70,8 +70,9 @@ Establish a maintainable development environment and project structure.
 **What this teaches:** Python project organisation, environment configuration, dependency management, database connectivity, and application structure.
 
 **Audit notes**
-- README is still a stub: it lists Redis and RabbitMQ as part of the stack, but neither exists yet, and it has no setup instructions. `COMMANDS.md` holds the real commands. This unchecked item is correctly unchecked.
-- `pytest` was added to runtime `dependencies` in `pyproject.toml` (uncommitted). It is already in the `dev` group; it probably should not be a runtime dependency.
+- README rewritten (2026-11-30) with setup instructions and an honest feature status. Tick the item above after following those instructions from a fresh clone, which has not been done yet.
+- `.env.example` is an empty file (ISS-019).
+- `pytest` is listed in runtime `dependencies` in `pyproject.toml`. It is already in the `dev` group (ISS-007).
 - `.env.local` uses host `db` for `DATABASE_URL` (Docker network) but `localhost:5433` for `TEST_DATABASE_URL` (host machine). That works, but it is the kind of thing the README must explain.
 
 ## Phase 2 — Database modelling and persistence
@@ -155,11 +156,10 @@ Introduce stock management into the order creation workflow.
 
 **Audit notes**
 - Logic verified by reading the code: quantities are aggregated per product before validation; all validation happens before any deduction; one `commit()` covers the order, items, and stock changes; 409 for missing inventory row or insufficient stock.
-- The duplicate-line fix and its two tests (`test_create_order_rejects_duplicate_items_exceeding_stock`, `test_create_order_deducts_aggregated_duplicate_items`) are **uncommitted** on the current branch.
+- The duplicate-line fix and its two tests (`test_create_order_rejects_duplicate_items_exceeding_stock`, `test_create_order_deducts_aggregated_duplicate_items`) were committed in `27e37d9`.
 - Why this is not yet safe under concurrency: the endpoint reads `quantity_available` into Python, subtracts, and lets the ORM write back the computed value. Two requests can read the same value and both write the same result (a lost update). The CHECK constraint cannot catch this because neither write is negative. This is the Phase 5 problem.
 - The "failed validation leaves no partial state" tests are weaker than they look: validation fails before anything is written, so they do not exercise a real rollback. A genuine rollback test needs a failure _after_ the deduction (e.g. a forced error before commit).
-- **Ruff status: currently failing** on the working tree (see Phase 5 audit). HEAD was clean; the failures come from uncommitted changes.
-- **Test suite status:** could not be run during this audit because PostgreSQL (Docker) was not running. Re-run before ticking anything in Phase 5.
+- Re-verified 2026-11-30: the full suite (22 tests) and both Ruff checks pass.
 
 ## Phase 5 — Database concurrency control
 
@@ -177,7 +177,7 @@ Introduce stock management into the order creation workflow.
 - [x] Understand why different inventory rows can be locked independently.
 - [x] Understand why locks are released when transactions commit or roll back.
 - [x] Learn about PostgreSQL `SELECT ... FOR UPDATE`.
-- [ ] Complete an isolated database test demonstrating row-level locking.
+- [x] Complete an isolated database test demonstrating row-level locking.
 
 ### 5.2 Implement row-level locking
 
@@ -189,9 +189,9 @@ Introduce stock management into the order creation workflow.
 
 ### 5.3 Verify concurrency behaviour
 
-- [ ] Test two independent sessions accessing the same inventory row.
-- [ ] Test that a second transaction waits for the first.
-- [ ] Test that the second transaction sees the updated inventory quantity.
+- [x] Test two independent sessions accessing the same inventory row.
+- [x] Test that a second transaction waits for the first.
+- [x] Test that the second transaction sees the updated inventory quantity.
 - [ ] Test concurrent order requests for the same product.
 - [ ] Verify that overselling cannot occur.
 - [ ] Verify that unrelated inventory rows can still be processed independently.
@@ -200,19 +200,13 @@ Introduce stock management into the order creation workflow.
 
 **What this teaches:** ACID transactions, isolation, locking, race conditions, concurrent database sessions, and transaction boundaries.
 
-**Audit notes — current state of `tests/test_order_concurrency.py` (untracked)**
-- `test_concurrent_sessions_use_distinct_connections`: a sound idea (two sessions, `pg_backend_pid()`, barrier). Fine once the DB is up.
-- `test_second_transaction_waits_for_row_lock`: **passes vacuously.** `second_transaction` and the task-creation/assertion block are indented _inside_ `first_transaction`, so the test function only defines a coroutine and returns. No assertion ever runs. It also uses an advisory lock, not a row lock, so it does not demonstrate `FOR UPDATE` anyway (fine as a warm-up, but name it honestly).
-- `test_second_transaction_waits_for_inventory_row_lock`: contains only a docstring. It passes trivially.
-- A passing test is not evidence. Before ticking 5.1's last item, make each test able to _fail_ (e.g. temporarily remove the lock and confirm the test goes red).
-- Design constraint for 5.3: the `db_session` / `client` fixtures wrap everything in one outer transaction on one connection, which cannot demonstrate concurrency. Concurrency tests need independent sessions that really commit, plus explicit cleanup of the rows they create.
-- `.with_for_update()` is not yet in `create_order`; the inventory query in [orders.py](../app/api/v1/endpoints/orders.py) is still unlocked.
-
-**Working-tree hygiene before this phase's commits**
-- `tests/test_orders.py`: stray `from unittest import result` (an accidental IDE auto-import) shadows the local `result` variables → 1 import-order error + 1 unused-import + 9 redefinition errors from `ruff check`; `product= Product(` fails `ruff format`.
-- `tests/test_order_concurrency.py`: fails `ruff format`.
-- `pyproject.toml` / `uv.lock`: `pytest` added as a runtime dependency (see Phase 1).
-- Suggested commit split: (1) duplicate-line fix + tests, (2) concurrency tests, (3) `with_for_update` change.
+**Audit notes (2026-11-30)**
+- 5.1 is complete. [test_order_concurrency.py](../tests/test_order_concurrency.py) proves that a second `SELECT ... FOR UPDATE` blocks until the first transaction commits, then reads the committed quantity (3, not 5). Verified by mutation: without `.with_for_update()` it fails with `DID NOT RAISE`; without the first transaction's update it fails with `assert 5 == 3`.
+- The three ticks in 5.3 are covered at the **database level** only. The test does not call the order endpoint.
+- **5.2 has not started in code.** The inventory query in [orders.py](../app/api/v1/endpoints/orders.py) is still unlocked, so overselling is still possible. Commit `27e37d9` is titled "implement inventory row locking", but it contains the duplicate-line fix and the tests, not an endpoint lock (see ISS-018).
+- **Next step (test first):** a failing test in which two concurrent order requests compete for the last unit and exactly one succeeds. It needs a fresh, committing session per request, because the `client` / `db_session` fixtures share one connection (ISS-005).
+- The row-lock test uses a 0.5s window. A slow runner could make it pass falsely; polling `pg_stat_activity` would be more deterministic.
+- The full suite (22 tests), `ruff check`, and `ruff format --check` pass. The last two boxes in 5.3 stay unticked until the endpoint change is in.
 
 This is an important milestone: it moves the application from working under ordinary conditions towards handling concurrent production traffic.
 

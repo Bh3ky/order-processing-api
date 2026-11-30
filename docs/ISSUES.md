@@ -2,30 +2,33 @@
 
 A working list of problems found while auditing the codebase against [ROADMAP.md](ROADMAP.md). New issues get appended as they are found.
 
-_Last updated: 2026-11-05 (branch `feat/inventory-row-locking`)._
+_Last updated: 2026-11-30 (branch `feat/inventory-row-locking`)._
 
 **Severity:** High = wrong behaviour or false confidence; Medium = should fix soon; Low = polish.
 **Status:** Open · In progress · Fixed.
 
 | ID | Title | Severity | Phase | Status |
 | --- | --- | --- | --- | --- |
-| [ISS-001](#iss-001) | Overselling race condition in order creation | High | 5 | In progress |
-| [ISS-002](#iss-002) | Lock test passes without testing anything | High | 5 | Fixed |
-| [ISS-003](#iss-003) | Inventory-row lock test is empty | High | 5 | Open |
-| [ISS-004](#iss-004) | Ruff checks fail on the working tree | Medium | 5 | Open |
-| [ISS-005](#iss-005) | Test fixtures cannot exercise concurrency | Medium | 5 | Open |
-| [ISS-006](#iss-006) | Rollback tests don't exercise a rollback | Medium | 4 / 12 | Open |
-| [ISS-007](#iss-007) | `pytest` listed as a runtime dependency | Low | 1 | Open |
-| [ISS-008](#iss-008) | `OrderResponse` schema is not used | Medium | 3 | Open |
-| [ISS-009](#iss-009) | `updated_at` columns never update | Medium | 2 | Open |
-| [ISS-010](#iss-010) | `Order.status` is unconstrained free text | Low | 2 / 9 | Open |
-| [ISS-011](#iss-011) | Foreign keys on `order_items` are not indexed | Low | 2 | Open |
-| [ISS-012](#iss-012) | Products router exists but is not registered | Low | 3 | Open |
-| [ISS-013](#iss-013) | Order creation logic lives entirely in the endpoint | Low | 11 / 12 | Open |
-| [ISS-014](#iss-014) | Dockerfile is development-only | Low | 13 | Open |
-| [ISS-015](#iss-015) | Stale TODO comment on `Product.inventory` | Low | 2 | Open |
-| [ISS-016](#iss-016) | Test suite not verified during the last audit | Medium | 5 | Fixed |
-| [ISS-017](#iss-017) | CI does not cover the test-database setup locally | Low | 13 | Open |
+| ISS-001 | Overselling race condition in order creation | High | 5 | In progress |
+| ISS-002 | Lock test passes without testing anything | High | 5 | Fixed |
+| ISS-003 | Inventory-row lock test is empty | High | 5 | Fixed |
+| ISS-004 | Ruff checks fail on the working tree | Medium | 5 | Fixed |
+| ISS-005 | Test fixtures cannot exercise concurrency | Medium | 5 | Open |
+| ISS-006 | Rollback tests don't exercise a rollback | Medium | 4 / 12 | Open |
+| ISS-007 | `pytest` listed as a runtime dependency | Low | 1 | Open |
+| ISS-008 | `OrderResponse` schema is not used | Medium | 3 | Open |
+| ISS-009 | `updated_at` columns never update | Medium | 2 | Open |
+| ISS-010 | `Order.status` is unconstrained free text | Low | 2 / 9 | Open |
+| ISS-011 | Foreign keys on `order_items` are not indexed | Low | 2 | Open |
+| ISS-012 | Products router exists but is not registered | Low | 3 | Open |
+| ISS-013 | Order creation logic lives entirely in the endpoint | Low | 11 / 12 | Open |
+| ISS-014 | Dockerfile is development-only | Low | 13 | Open |
+| ISS-015 | Stale TODO comment on `Product.inventory` | Low | 2 | Open |
+| ISS-016 | Test suite not verified during the last audit | Medium | 5 | Fixed |
+| ISS-017 | Local test-database setup is manual | Low | 13 | Open |
+| ISS-018 | Commit message claims row locking the endpoint lacks | Medium | 5 / 14 | Open |
+| ISS-019 | `.env.example` is empty | Medium | 1 | Open |
+| ISS-020 | `LICENSE` is empty | Low | 14 | Fixed |
 
 ---
 
@@ -55,17 +58,20 @@ _Last updated: 2026-11-05 (branch `feat/inventory-row-locking`)._
 
 ## ISS-003: Inventory-row lock test is empty
 
-**Severity:** High · **Phase:** 5 · **Status:** Open
+**Severity:** High · **Phase:** 5 · **Status:** Fixed
 
-**What:** `test_second_transaction_waits_for_inventory_row_lock` contains only a docstring describing the steps, so it passes trivially.
+**What:** `test_second_transaction_waits_for_inventory_row_lock` contained only a docstring describing the steps, so it passed trivially.
 
 **Fix direction:** implement the documented steps: commit a product with stock 5; transaction A locks the row with `FOR UPDATE`; transaction B attempts the same lock and must block; A updates and commits; B proceeds and sees the new value. Clean up the committed rows afterwards. Roadmap item 5.1 "isolated database test".
 
+**Result (2026-11-30):** implemented and renamed to `test_second_transaction_waits_then_sees_committed_quantity`. Mutations confirmed: no `.with_for_update()` gives `DID NOT RAISE`; no stock update in A gives `assert 5 == 3`. It leaves no rows behind after a passing run.
+
 ## ISS-004: Ruff checks fail on the working tree
 
-**Severity:** Medium · **Phase:** 5 · **Status:** Open
+**Severity:** Medium · **Phase:** 5 · **Status:** Fixed
 
 **What:**
+
 - [test_orders.py](../tests/test_orders.py) line 1 has a stray `from unittest import result` (an accidental IDE auto-import). It shadows the local `result` variables and causes 1 import-order error, 1 unused-import error, and 9 redefinition errors.
 - `product= Product(` in `test_create_order_rejects_duplicate_items_exceeding_stock` fails `ruff format`.
 - `test_order_concurrency.py` failed `ruff format` (now fixed).
@@ -73,6 +79,8 @@ _Last updated: 2026-11-05 (branch `feat/inventory-row-locking`)._
 **Why it matters:** CI runs `ruff check` and `ruff format --check`, so a PR would fail. `HEAD` itself was clean; these come from uncommitted changes.
 
 **Fix direction:** delete the stray import, then `uv run ruff format .` and `uv run ruff check .`. Learn how to turn off or review IDE auto-imports.
+
+**Result (2026-11-30):** `ruff check .` and `ruff format --check .` pass on the whole repo.
 
 ## ISS-005: Test fixtures cannot exercise concurrency
 
@@ -94,7 +102,7 @@ _Last updated: 2026-11-05 (branch `feat/inventory-row-locking`)._
 
 **Severity:** Low · **Phase:** 1 · **Status:** Open
 
-**What:** `pytest>=9.1.1` was added to `[project].dependencies` in `pyproject.toml` (uncommitted). It is already in the `dev` dependency group.
+**What:** `pytest>=9.1.1` was added to `[project].dependencies` in `pyproject.toml` (committed in `27e37d9`). It is already in the `dev` dependency group.
 
 **Fix direction:** remove it from runtime dependencies and run `uv lock` so the production image does not ship the test runner.
 
@@ -181,3 +189,31 @@ _Last updated: 2026-11-05 (branch `feat/inventory-row-locking`)._
 **What:** CI creates and migrates `order_processing_test` automatically; locally, Compose only creates `order_processing`, so the test database must be created and migrated by hand. This was previously undocumented (now described in the README).
 
 **Fix direction:** consider an init script or a Compose service/Makefile target that creates and migrates the test database, so the setup is reproducible.
+
+## ISS-018: Commit message claims row locking the endpoint lacks
+
+**Severity:** Medium · **Phase:** 5 / 14 · **Status:** Open
+
+**What:** commit `27e37d9` is titled "feat: implement inventory row locking and enhance order creation validation". It contains the duplicate-line fix and tests, but `create_order` has no `with_for_update()`.
+
+**Why it matters:** the history is part of the portfolio. A reviewer who checks the claim will find it isn't true.
+
+**Fix direction:** the branch is already pushed, so rewording means rewriting history and force-pushing. That is reasonably safe only while nobody else uses the branch. Alternatively, leave history alone and describe the commit accurately in the pull request.
+
+## ISS-019: `.env.example` is empty
+
+**Severity:** Medium · **Phase:** 1 · **Status:** Open
+
+**What:** the file is tracked but has no content, so a new developer cannot discover the required variables from it. The README currently lists them.
+
+**Fix direction:** add the variable names with local-development placeholder values, never real secrets.
+
+## ISS-020: `LICENSE` is empty
+
+**Severity:** Low · **Phase:** 14 · **Status:** Fixed
+
+**What:** the file was tracked but empty, in a public repository. Without a license text, others get no permission to reuse the code.
+
+**Fix direction:** decide whether to allow reuse. If so, choose a license (see https://choosealicense.com) and add its full text, then mention it in the README. If not, delete the empty file.
+
+**Result (2026-11-30):** added the MIT License text (copyright holder: Bh3ky Inc.) and linked it from the README.

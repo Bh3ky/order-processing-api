@@ -1,155 +1,223 @@
 # Order Processing API
 
-A production-inspired REST API for placing and tracking customer orders, built with FastAPI, SQLAlchemy 2.x (async), and PostgreSQL.
+[![CI](https://github.com/Bh3ky/order-processing-api/actions/workflows/ci.yml/badge.svg)](https://github.com/Bh3ky/order-processing-api/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-2.0_async-D71F00?logo=sqlalchemy&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)
+![pytest](https://img.shields.io/badge/tested_with-pytest-0A9EDC?logo=pytest&logoColor=white)
+![Ruff](https://img.shields.io/badge/lint_%26_format-Ruff-D7FF64?logo=ruff&logoColor=black)
+![uv](https://img.shields.io/badge/packaging-uv-DE5FE9?logo=uv&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
+![Status](https://img.shields.io/badge/status-in_development-orange)
+![License](https://img.shields.io/badge/license-MIT-green)
 
-## Problem statement
+An order processing backend built with **FastAPI**, **async SQLAlchemy 2.0**, and **PostgreSQL**, focused on the problems that make ordering systems hard: data consistency, concurrent purchases, and safe retries.
 
-Order processing systems directly affect customers and revenue. Typical failures include:
+> **Project status:** in active development. Order creation and inventory deduction work. Protection against concurrent overselling is being built now. See [Progress](#progress).
 
-- A customer submits an order, loses connectivity, and retries, creating a **duplicate order**.
-- Two customers buy the **last unit** of a product at the same moment, causing **overselling**.
-- Payment processing takes seconds and should **not block** the API.
-- During an incident, engineers need to **trace one customer's request** across services.
+## The problem
 
-Solving these takes more than inserting rows: it needs transactional guarantees, idempotent request handling, asynchronous workflows, structured logging, and robust error handling.
+Order processing directly affects customers and revenue, and its failures are rarely visible on the happy path:
 
-## Status
+| Failure | Consequence | Planned or current answer |
+| --- | --- | --- |
+| Two customers buy the last unit at the same moment | Overselling | PostgreSQL row-level locks (in progress) |
+| A client times out and retries | Duplicate order | Idempotency keys |
+| Payment processing is slow | Slow or failed requests | Background workers and a transactional outbox |
+| A request fails somewhere in the system | Hard to investigate | Structured logs and correlation IDs |
 
-| Area | State |
+## Engineering highlights
+
+- **Atomic order creation.** The order, its items, and the stock deduction are committed in one database transaction.
+- **Server-side pricing.** Clients send only product IDs and quantities. The server calculates all prices and totals.
+- **Price snapshots.** Each order item stores the unit price at purchase time, so later price changes don't rewrite order history.
+- **Exact money arithmetic.** `Decimal` in Python and `NUMERIC(12,2)` in PostgreSQL, never floating point.
+- **Constraints in the database.** CHECK constraints reject negative stock, non-positive quantities, and invalid prices, independently of application code.
+- **A real bug found and fixed.** Splitting one product across several order lines could bypass the stock check. Quantities are now aggregated per product before validation, with regression tests.
+- **Concurrency tested against real PostgreSQL.** Independent sessions show that a second transaction blocks on `SELECT ... FOR UPDATE` and then reads the first one's committed stock.
+
+## Progress
+
+| Capability | Status |
 | --- | --- |
-| Project foundation (uv, async SQLAlchemy, Alembic, pytest, Ruff, Docker Compose, CI) | Done |
-| Data model: products, inventory, orders, order items | Done |
-| `POST /api/v1/orders` with server-side totals and price snapshots | Done |
-| Inventory validation and atomic deduction (HTTP 409 on conflict) | Done |
-| Concurrency control (PostgreSQL row-level locking) | **In progress** |
-| Idempotency keys | Planned |
+| Data model and migrations | Done |
+| Order creation with validation and totals | Done |
+| Inventory validation and deduction | Done |
+| Concurrency control: locking behaviour proven in tests | Done |
+| Concurrency control: row locks in the order endpoint | **In progress** |
+| Idempotent order requests | Planned |
 | Redis caching and rate limiting | Planned |
-| RabbitMQ background jobs and transactional outbox | Planned |
+| RabbitMQ background processing and transactional outbox | Planned |
 | Simulated payments and order lifecycle | Planned |
-| Authentication and security | Planned |
-| Structured logging, correlation IDs, observability | Planned |
+| Authentication and authorization | Planned |
+| Structured logging and observability | Planned |
 | Production deployment | Planned |
 
-Redis and RabbitMQ are part of the target architecture but are **not yet used** by the code. See the [roadmap](docs/ROADMAP.md) for the full plan.
+> **Current limitation:** the order endpoint does not lock inventory rows yet, so concurrent requests can oversell. The locking behaviour has been verified in isolation, and applying it to the endpoint is the next change.
 
-### Implemented endpoints
+The detailed plan is in the [roadmap](docs/ROADMAP.md), and open defects are tracked in [known issues](docs/ISSUES.md).
+
+## Tech stack
+
+| Area | Technology |
+| --- | --- |
+| Language | Python 3.13 |
+| API | FastAPI, Pydantic v2, Uvicorn |
+| Data | PostgreSQL 17, SQLAlchemy 2.0 (async), psycopg 3, Alembic |
+| Testing | pytest, pytest-asyncio |
+| Tooling | uv, Ruff |
+| Infrastructure | Docker Compose, GitHub Actions |
+
+Redis and RabbitMQ are planned and are not part of the codebase yet.
+
+## How order creation works today
+
+```mermaid
+flowchart TD
+    A[POST /api/v1/orders] --> B{Valid request body?}
+    B -- no --> E422[422]
+    B -- yes --> C[Combine quantities per product]
+    C --> D{All products exist?}
+    D -- no --> E404[404]
+    D -- yes --> F{Enough stock for every product?}
+    F -- no --> E409[409]
+    F -- yes --> G[Deduct stock and build order with price snapshots]
+    G --> H[Commit one transaction]
+    H --> I[201]
+```
+
+## Data model
+
+```mermaid
+erDiagram
+    PRODUCTS ||--o| INVENTORY : "stocked as"
+    PRODUCTS ||--o{ ORDER_ITEMS : "referenced by"
+    ORDERS ||--|{ ORDER_ITEMS : contains
+
+    PRODUCTS {
+        uuid id PK
+        string sku UK
+        string name
+        numeric price
+    }
+    INVENTORY {
+        uuid id PK
+        uuid product_id FK, UK
+        int quantity_available
+    }
+    ORDERS {
+        uuid id PK
+        string status
+        numeric total_amount
+    }
+    ORDER_ITEMS {
+        uuid id PK
+        uuid order_id FK
+        uuid product_id FK
+        int quantity
+        numeric unit_price
+        numeric line_total
+    }
+```
+
+Timestamps are omitted for brevity. Design reasoning is in [docs/database-design.md](docs/database-design.md).
+
+## API
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/api/v1/health` | Checks the API and the database connection |
-| `POST` | `/api/v1/orders` | Creates an order, validates stock, deducts inventory |
-
-`POST /api/v1/orders` request body:
+| `GET` | `/api/v1/health` | Checks the API and database connection |
+| `POST` | `/api/v1/orders` | Creates an order and deducts inventory |
 
 ```json
 {
   "items": [
-    { "product_id": "3f2b8c1e-0000-0000-0000-000000000000", "quantity": 2 }
+    { "product_id": "<product-uuid>", "quantity": 2 }
   ]
 }
 ```
 
-Responses: `201` created, `404` a product does not exist, `409` insufficient inventory, `422` invalid request body.
+| Status | Meaning |
+| --- | --- |
+| `201` | Order created |
+| `404` | One or more products don't exist |
+| `409` | Insufficient inventory |
+| `422` | Invalid request body |
 
-Interactive OpenAPI docs are served at `/docs` when the API is running.
+Interactive API documentation is available at `/docs` while the application is running.
 
-## Target requirements
+## Testing
 
-These are the capabilities the finished system should have. Items that are not built yet are marked in the [roadmap](docs/ROADMAP.md).
+Tests run against a real PostgreSQL database, not an in-memory substitute, because constraints and locking behaviour are part of what is being tested.
 
-### Functional
+- **API tests** cover validation, persistence, totals, inventory deduction, and rejected orders. Each runs inside a transaction that is rolled back afterwards.
+- **Concurrency tests** use separate sessions that really commit, because a single rolled-back connection cannot reproduce lock contention. They use timeouts to avoid hanging and delete the data they create.
+- **The lock tests were checked by breaking them.** Removing `FOR UPDATE` or the first transaction's stock update makes the row-lock test fail.
 
-- Retrieve available products with SKU, price, and inventory level.
-- Place orders with one or more items; receive an order identifier.
-- Validate all incoming requests.
-- Verify and reserve inventory atomically; never allow negative stock; roll back on failure.
-- Require an `Idempotency-Key` on `POST /orders`: detect duplicates, return the original response, reject conflicting payloads that reuse a key.
-- Publish background tasks on order creation (payment, confirmation email, analytics event, audit log) without making the client wait.
-- Retrieve order details, items, status, and creation timestamp.
-
-### Non-functional
-
-- *Reliability:* ACID transactions, no duplicate orders, inventory consistency, safe retries.
-- *Performance:* fast responses, expensive work offloaded, frequently requested data cached.
-- *Scalability:* multiple API and worker instances.
-- *Maintainability:* separation of concerns, dependency injection, migrations, automated tests.
-- *Observability:* a correlation ID and request ID on every request, structured JSON logs, error tracing.
-
-## Tech stack
-
-| Layer | Technology | Purpose | Status |
-| --- | --- | --- | --- |
-| Language | Python 3.13 | Backend development | In use |
-| Framework | FastAPI | REST API | In use |
-| Validation | Pydantic v2 | Request validation and settings | In use |
-| ORM | SQLAlchemy 2.0 (async, psycopg 3) | Database access | In use |
-| Migrations | Alembic | Schema migrations | In use |
-| Database | PostgreSQL 17 | Persistent storage | In use |
-| Testing | pytest, pytest-asyncio, HTTPX | Automated tests | In use |
-| Tooling | uv, Ruff | Dependencies, lint, format | In use |
-| Containers | Docker, Docker Compose | Local development | In use |
-| CI | GitHub Actions | Lint, migrate, test | In use |
-| Cache | Redis | Caching, rate limiting | Planned |
-| Queue | RabbitMQ | Background jobs | Planned |
-| Logging | structlog / standard logging | Structured logs | Planned |
-
-## Project structure
-
-```text
-app/
-  main.py                 FastAPI application
-  api/v1/                 Routers and endpoints (health, orders)
-  core/config.py          Settings loaded from environment
-  database/               Engine, session factory, session dependency
-  models/                 SQLAlchemy models (Product, Inventory, Order, OrderItem)
-  schemas/                Pydantic request/response schemas
-alembic/                  Migration environment and versions
-tests/                    pytest suite
-docs/                     Roadmap, issues, database design
-```
+CI runs Ruff lint and format checks, applies migrations, and runs the test suite on pull requests and pushes to `main`.
 
 ## Getting started
 
 ### Prerequisites
 
 - [uv](https://docs.astral.sh/uv/)
-- Docker and Docker Compose
+- Docker with Docker Compose
 
 ### 1. Configure the environment
 
-Create `.env.local` in the project root (it is git-ignored; see `.env.example` for the variable names):
+Create a `.env.local` file in the project root:
 
 ```env
 DATABASE_URL=postgresql+psycopg://postgres:postgres@db:5432/order_processing
 TEST_DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5433/order_processing_test
 ```
 
-`DATABASE_URL` uses the host `db` because the API runs inside the Compose network. `TEST_DATABASE_URL` uses `localhost:5433` because tests run on your machine and PostgreSQL is published on port 5433.
+The API reaches PostgreSQL as `db` inside the Compose network. Tests run on your machine and use the published port `5433`. These credentials are for local development only.
 
-### 2. Start the services
-
-```bash
-docker compose up -d
-```
-
-### 3. Apply migrations
+### 2. Start the services and apply migrations
 
 ```bash
+docker compose up -d --build
 docker compose exec api uv run alembic upgrade head
 ```
 
-The API is then available at <http://localhost:8000> (docs at <http://localhost:8000/docs>).
+The API runs at <http://localhost:8000>, with documentation at <http://localhost:8000/docs>.
 
-### 4. Prepare the test database (one time)
+### 3. Place a test order
 
-Tests run against a separate database, which must exist and be migrated:
+There is no product endpoint yet, so add a product with stock directly to the database:
+
+```bash
+docker compose exec db psql -U postgres -d order_processing -c "
+WITH p AS (
+  INSERT INTO products (id, sku, name, price)
+  VALUES (gen_random_uuid(), 'DEMO-001', 'Demo product', 19.99)
+  RETURNING id
+)
+INSERT INTO inventory (id, product_id, quantity_available)
+SELECT gen_random_uuid(), id, 5 FROM p
+RETURNING product_id;"
+```
+
+Use the returned `product_id` to place an order:
+
+```bash
+curl -i -X POST http://localhost:8000/api/v1/orders \
+  -H "Content-Type: application/json" \
+  -d '{"items": [{"product_id": "<product-uuid>", "quantity": 2}]}'
+```
+
+### 4. Run the tests
+
+Create and migrate the test database once:
 
 ```bash
 docker compose exec db psql -U postgres -c "CREATE DATABASE order_processing_test;"
 DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5433/order_processing_test uv run alembic upgrade head
 ```
 
-### 5. Run the checks
+Then run the same checks as CI:
 
 ```bash
 uv run ruff check .
@@ -157,30 +225,22 @@ uv run ruff format --check .
 uv run pytest
 ```
 
-More commands (logs, rebuilds, Alembic) are in [COMMANDS.md](COMMANDS.md).
+See [COMMANDS.md](COMMANDS.md) for more development commands.
 
-## Design notes
+## Project structure
 
-- **Prices are snapshotted.** Each order item stores the unit price at purchase time, so later price changes never alter historical orders.
-- **The server is authoritative for totals.** Clients never send prices or totals.
-- **Money uses `NUMERIC(12,2)`**, never floating point.
-- **Invariants live in the database too.** CHECK constraints stop negative stock, non-positive quantities, and negative prices even if application code has a bug.
-- **Stock changes and order creation share one transaction**, so a failure cannot leave half an order.
-- **Duplicate product lines are aggregated** before stock validation, so splitting a purchase across lines cannot bypass the stock check.
-
-More detail: [docs/database-design.md](docs/database-design.md).
-
-## Known limitations
-
-Under concurrent requests the current stock check can still oversell, because rows are not yet locked. Row-level locking is the work in progress. The full list of known problems is in [docs/ISSUES.md](docs/ISSUES.md).
-
-## Documentation
-
-- [docs/ROADMAP.md](docs/ROADMAP.md): phased learning roadmap and status
-- [docs/ISSUES.md](docs/ISSUES.md): known issues and follow-ups
-- [docs/database-design.md](docs/database-design.md): schema design decisions
-- [COMMANDS.md](COMMANDS.md): command cheat sheet
+```text
+app/
+  api/v1/       HTTP routes and endpoints
+  core/         Application settings
+  database/     Engine, sessions, and session dependency
+  models/       SQLAlchemy models
+  schemas/      Pydantic schemas
+alembic/        Database migrations
+tests/          API and concurrency tests
+docs/           Roadmap, known issues, and database design
+```
 
 ## License
 
-See [LICENSE](LICENSE).
+Licensed under the [MIT License](LICENSE).
