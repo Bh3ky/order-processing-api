@@ -1,15 +1,12 @@
 import asyncio
-
-import pytest
-
 from decimal import Decimal
 from uuid import uuid4
 
-from sqlalchemy import delete, text, select
+import pytest
+from sqlalchemy import delete, select, text
 
 from app.models.inventory import Inventory
 from app.models.product import Product
-
 from tests.conftest import TestSessionFactory
 
 
@@ -105,7 +102,7 @@ async def test_second_transaction_waits_for_advisory_lock():
 
 
 @pytest.mark.asyncio
-async def test_second_transaction_waits_for_inventory_row_lock():
+async def test_second_transaction_waits_then_sees_committed_quantity():
     """
     Steps:
     1. create a product with 5 inventory and commit
@@ -130,27 +127,77 @@ async def test_second_transaction_waits_for_inventory_row_lock():
 
     product_id = product.id
 
-    try:
-        # verify: a NEW session can see the committed row
+    first_has_lock = asyncio.Event()
+    release_first = asyncio.Event()
+    second_is_asking = asyncio.Event()
+    second_has_lock = asyncio.Event()
+
+    lock_statement = (
+        select(Inventory).where(Inventory.product_id == product_id).with_for_update()
+    )
+
+    # A: lock the row, change the stock, and hold the lock until released
+    async def first_transaction():
         async with TestSessionFactory() as session:
-            result = await session.execute(
-                # get the inventory row for the product we just created
-                select(Inventory).where(Inventory.product_id == product_id)
-            )
-            # verify that the initial quantity is 5
-            assert result.scalar_one().quantity_available == 5
+            result = await session.execute(lock_statement)
+            inventory = result.scalar_one()
+            inventory.quantity_available = 3
+
+            first_has_lock.set()
+
+            # hold the row lock until the test releases it
+            await release_first.wait()
+            await session.commit()
+
+    # B: ask for the same lock and report the stock it sees once it gets it
+    async def second_transaction() -> int:
+        await first_has_lock.wait()
+        second_is_asking.set()
+
+        async with TestSessionFactory() as session:
+            result = await session.execute(lock_statement)
+            quantity_seen = result.scalar_one().quantity_available
+
+            second_has_lock.set()
+            await session.commit()
+
+        return quantity_seen
+
+    first_task = asyncio.create_task(first_transaction())
+    second_task = asyncio.create_task(second_transaction())
+
+    try:
+        # wait until the first transaction owns the lock
+        await asyncio.wait_for(first_has_lock.wait(), timeout=5)
+
+        # wait until the second transaction has started asking for the lock
+        await asyncio.wait_for(second_is_asking.wait(), timeout=5)
+
+        # B must still be blocked after a fair chance to acquire the lock
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(second_has_lock.wait(), timeout=0.5)
+
+        release_first.set()
+
+        _, quantity_seen_by_second = await asyncio.wait_for(
+            asyncio.gather(first_task, second_task),
+            timeout=5,
+        )
+
+        # B must see A's committed value (3), not the original stock (5)
+        assert quantity_seen_by_second == 3
     finally:
-        # cleanup: delete the product and inventory in a new session
-        # delete the inventory first before the product to avoid foreign
-        # key constraint errors
+        # 1. let go of the lock and stop any unfinished task
+        release_first.set()
+        for task in (first_task, second_task):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(first_task, second_task, return_exceptions=True)
+
+        # 2. only then delete the rows (a DELETE would wait on A's lock)
         async with TestSessionFactory() as session:
             await session.execute(
                 delete(Inventory).where(Inventory.product_id == product_id)
             )
-            await session.execute(
-                delete(Product).where(Product.id == product_id)
-            )
-            # commit the changes    
+            await session.execute(delete(Product).where(Product.id == product_id))
             await session.commit()
-
-
