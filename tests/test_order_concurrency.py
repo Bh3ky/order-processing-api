@@ -320,3 +320,185 @@ async def test_concurrent_orders_cannot_oversell_last_unit(
             )
             await session.execute(delete(Product).where(Product.id == product_id))
             await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_multi_product_orders_use_consistent_lock_order(
+    concurrent_client: AsyncClient,
+):
+    async with TestSessionFactory() as session:
+        product_a = Product(
+            sku=f"LOCK-ORDER-A-{uuid4()}",
+            name="Lock Order Test A",
+            price=Decimal("10.00"),
+        )
+        product_b = Product(
+            sku=f"LOCK-ORDER-B-{uuid4()}",
+            name="Lock Order Test B",
+            price=Decimal("20.00"),
+        )
+        session.add_all(
+            [
+                Inventory(product=product_a, quantity_available=2),
+                Inventory(product=product_b, quantity_available=2),
+            ]
+        )
+        await session.commit()
+
+    product_a_id = product_a.id
+    product_b_id = product_b.id
+
+    try:
+        response_a, response_b = await asyncio.wait_for(
+            asyncio.gather(
+                concurrent_client.post(
+                    "/api/v1/orders",
+                    json={
+                        "items": [
+                            {"product_id": str(product_a_id), "quantity": 1},
+                            {"product_id": str(product_b_id), "quantity": 1},
+                        ]
+                    },
+                ),
+                concurrent_client.post(
+                    "/api/v1/orders",
+                    json={
+                        "items": [
+                            {"product_id": str(product_b_id), "quantity": 1},
+                            {"product_id": str(product_a_id), "quantity": 1},
+                        ]
+                    },
+                ),
+            ),
+            timeout=5,
+        )
+
+        assert response_a.status_code == 201, response_a.text
+        assert response_b.status_code == 201, response_b.text
+
+        async with TestSessionFactory() as session:
+            stocks = await session.execute(
+                select(Inventory.product_id, Inventory.quantity_available).where(
+                    Inventory.product_id.in_([product_a_id, product_b_id])
+                )
+            )
+            stock_by_product_id = dict(stocks.all())
+
+            assert stock_by_product_id[product_a_id] == 0
+            assert stock_by_product_id[product_b_id] == 0
+    finally:
+        async with TestSessionFactory() as session:
+            order_ids = (
+                await session.scalars(
+                    select(OrderItem.order_id).where(
+                        OrderItem.product_id.in_([product_a_id, product_b_id])
+                    )
+                )
+            ).all()
+
+            await session.execute(
+                delete(OrderItem).where(OrderItem.order_id.in_(order_ids))
+            )
+            await session.execute(delete(Order).where(Order.id.in_(order_ids)))
+            await session.execute(
+                delete(Inventory).where(
+                    Inventory.product_id.in_([product_a_id, product_b_id])
+                )
+            )
+            await session.execute(
+                delete(Product).where(Product.id.in_([product_a_id, product_b_id]))
+            )
+            await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_order_for_unrelated_inventory_does_not_wait_for_lock(
+    concurrent_client: AsyncClient,
+):
+    async with TestSessionFactory() as session:
+        locked_product = Product(
+            sku=f"UNRELATED-LOCK-A-{uuid4()}",
+            name="Locked Product",
+            price=Decimal("10.00"),
+        )
+        ordered_product = Product(
+            sku=f"UNRELATED-LOCK-B-{uuid4()}",
+            name="Unrelated Product",
+            price=Decimal("20.00"),
+        )
+        session.add_all(
+            [
+                Inventory(product=locked_product, quantity_available=1),
+                Inventory(product=ordered_product, quantity_available=2),
+            ]
+        )
+        await session.commit()
+
+    locked_product_id = locked_product.id
+    ordered_product_id = ordered_product.id
+
+    lock_acquired = asyncio.Event()
+    release_lock = asyncio.Event()
+
+    async def hold_inventory_lock():
+        async with TestSessionFactory() as session:
+            await session.execute(
+                select(Inventory)
+                .where(Inventory.product_id == locked_product_id)
+                .with_for_update()
+            )
+            lock_acquired.set()
+
+            try:
+                await release_lock.wait()
+            finally:
+                await session.rollback()
+
+    lock_task = asyncio.create_task(hold_inventory_lock())
+
+    try:
+        await asyncio.wait_for(lock_acquired.wait(), timeout=5)
+
+        response = await asyncio.wait_for(
+            concurrent_client.post(
+                "/api/v1/orders",
+                json={
+                    "items": [
+                        {"product_id": str(ordered_product_id), "quantity": 1}
+                    ]
+                },
+            ),
+            timeout=5,
+        )
+
+        assert response.status_code == 201, response.text
+    finally:
+        release_lock.set()
+        await asyncio.wait_for(lock_task, timeout=5)
+
+        async with TestSessionFactory() as session:
+            order_ids = (
+                await session.scalars(
+                    select(OrderItem.order_id).where(
+                        OrderItem.product_id == ordered_product_id
+                    )
+                )
+            ).all()
+
+            await session.execute(
+                delete(OrderItem).where(OrderItem.order_id.in_(order_ids))
+            )
+            await session.execute(delete(Order).where(Order.id.in_(order_ids)))
+            await session.execute(
+                delete(Inventory).where(
+                    Inventory.product_id.in_(
+                        [locked_product_id, ordered_product_id]
+                    )
+                )
+            )
+            await session.execute(
+                delete(Product).where(
+                    Product.id.in_([locked_product_id, ordered_product_id])
+                )
+            )
+            await session.commit()

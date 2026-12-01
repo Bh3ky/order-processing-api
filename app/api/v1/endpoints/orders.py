@@ -55,6 +55,7 @@ async def create_order(
     inventory_statement = (
         select(Inventory)
         .where(Inventory.product_id.in_(requested_ids))
+        .order_by(Inventory.product_id.asc())
         .with_for_update()
     )
     inventory_result = await session.execute(inventory_statement)

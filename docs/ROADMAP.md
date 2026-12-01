@@ -184,7 +184,7 @@ Introduce stock management into the order creation workflow.
 - [x] Add `.with_for_update()` to the inventory selection query.
 - [x] Acquire inventory locks before validating stock.
 - [x] Ensure the locks remain held until the order transaction finishes.
-- [ ] Consider consistent lock ordering when multiple products are involved (prevents deadlocks, e.g. `ORDER BY product_id`).
+- [x] Consider consistent lock ordering when multiple products are involved (prevents deadlocks, e.g. `ORDER BY product_id`).
 - [x] Preserve existing 409 Conflict behaviour.
 
 ### 5.3 Verify concurrency behaviour
@@ -194,7 +194,7 @@ Introduce stock management into the order creation workflow.
 - [x] Test that the second transaction sees the updated inventory quantity.
 - [x] Test concurrent order requests for the same product.
 - [x] Verify that overselling cannot occur.
-- [ ] Verify that unrelated inventory rows can still be processed independently.
+- [x] Verify that unrelated inventory rows can still be processed independently.
 - [x] Run the full test suite.
 - [x] Run Ruff checks.
 
