@@ -3,7 +3,7 @@
 **Project:** `order-processing-api`
 **Primary objective:** Build a production-minded order processing backend while developing a proper understanding of FastAPI, SQLAlchemy, PostgreSQL, transactions, concurrency, testing, and backend system design.
 
-**Current position:** Core order creation and inventory deduction are complete. We are working on database concurrency control (Phase 5): the locking behaviour is proven in tests, and the next step is applying it to the order endpoint, test first.
+**Current position:** Core order creation and inventory deduction are complete. We are working on database concurrency control (Phase 5): the order endpoint now locks inventory rows, and the next step is lock ordering for multi-product orders.
 
 _Last audited against the codebase: 2026-11-30 (branch `feat/inventory-row-locking`)._
 
@@ -181,32 +181,33 @@ Introduce stock management into the order creation workflow.
 
 ### 5.2 Implement row-level locking
 
-- [ ] Add `.with_for_update()` to the inventory selection query.
-- [ ] Acquire inventory locks before validating stock.
-- [ ] Ensure the locks remain held until the order transaction finishes.
+- [x] Add `.with_for_update()` to the inventory selection query.
+- [x] Acquire inventory locks before validating stock.
+- [x] Ensure the locks remain held until the order transaction finishes.
 - [ ] Consider consistent lock ordering when multiple products are involved (prevents deadlocks, e.g. `ORDER BY product_id`).
-- [ ] Preserve existing 409 Conflict behaviour.
+- [x] Preserve existing 409 Conflict behaviour.
 
 ### 5.3 Verify concurrency behaviour
 
 - [x] Test two independent sessions accessing the same inventory row.
 - [x] Test that a second transaction waits for the first.
 - [x] Test that the second transaction sees the updated inventory quantity.
-- [ ] Test concurrent order requests for the same product.
-- [ ] Verify that overselling cannot occur.
+- [x] Test concurrent order requests for the same product.
+- [x] Verify that overselling cannot occur.
 - [ ] Verify that unrelated inventory rows can still be processed independently.
-- [ ] Run the full test suite.
-- [ ] Run Ruff checks.
+- [x] Run the full test suite.
+- [x] Run Ruff checks.
 
 **What this teaches:** ACID transactions, isolation, locking, race conditions, concurrent database sessions, and transaction boundaries.
 
 **Audit notes (2026-11-30)**
-- 5.1 is complete. [test_order_concurrency.py](../tests/test_order_concurrency.py) proves that a second `SELECT ... FOR UPDATE` blocks until the first transaction commits, then reads the committed quantity (3, not 5). Verified by mutation: without `.with_for_update()` it fails with `DID NOT RAISE`; without the first transaction's update it fails with `assert 5 == 3`.
-- The three ticks in 5.3 are covered at the **database level** only. The test does not call the order endpoint.
-- **5.2 has not started in code.** The inventory query in [orders.py](../app/api/v1/endpoints/orders.py) is still unlocked, so overselling is still possible. Commit `27e37d9` is titled "implement inventory row locking", but it contains the duplicate-line fix and the tests, not an endpoint lock (see ISS-018).
-- **Next step (test first):** a failing test in which two concurrent order requests compete for the last unit and exactly one succeeds. It needs a fresh, committing session per request, because the `client` / `db_session` fixtures share one connection (ISS-005).
-- The row-lock test uses a 0.5s window. A slow runner could make it pass falsely; polling `pg_stat_activity` would be more deterministic.
-- The full suite (22 tests), `ruff check`, and `ruff format --check` pass. The last two boxes in 5.3 stay unticked until the endpoint change is in.
+- 5.1 is complete. The row-lock test shows that a second `SELECT ... FOR UPDATE` blocks until the first transaction commits, then reads the committed quantity.
+- The endpoint now locks inventory rows (commit `fbba86f`). The overselling test failed before the change with `[201, 201]` and passes after it with one `201` and one `409`. It failed again with the lock temporarily removed.
+- Lock release relies on the transaction ending: commit on success, and rollback when the session closes after a `409`. Release after a rollback has no direct test.
+- Overselling is tested for two orders competing for the last unit of **one** product.
+- **Remaining:** lock ordering for multi-product orders (ISS-021) and a test that unrelated inventory rows stay independent.
+- The full suite (24 tests), `ruff check`, and `ruff format --check` pass locally. CI has not run on these commits yet.
+- Reasoning is recorded in [decisions](decisions/README.md) 0001 and 0002.
 
 This is an important milestone: it moves the application from working under ordinary conditions towards handling concurrent production traffic.
 

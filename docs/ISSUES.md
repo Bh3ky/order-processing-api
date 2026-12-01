@@ -9,11 +9,11 @@ _Last updated: 2026-11-30 (branch `feat/inventory-row-locking`)._
 
 | ID | Title | Severity | Phase | Status |
 | --- | --- | --- | --- | --- |
-| ISS-001 | Overselling race condition in order creation | High | 5 | In progress |
+| ISS-001 | Overselling race condition in order creation | High | 5 | Fixed |
 | ISS-002 | Lock test passes without testing anything | High | 5 | Fixed |
 | ISS-003 | Inventory-row lock test is empty | High | 5 | Fixed |
 | ISS-004 | Ruff checks fail on the working tree | Medium | 5 | Fixed |
-| ISS-005 | Test fixtures cannot exercise concurrency | Medium | 5 | Open |
+| ISS-005 | Test fixtures cannot exercise concurrency | Medium | 5 | Fixed |
 | ISS-006 | Rollback tests don't exercise a rollback | Medium | 4 / 12 | Open |
 | ISS-007 | `pytest` listed as a runtime dependency | Low | 1 | Open |
 | ISS-008 | `OrderResponse` schema is not used | Medium | 3 | Open |
@@ -29,20 +29,23 @@ _Last updated: 2026-11-30 (branch `feat/inventory-row-locking`)._
 | ISS-018 | Commit message claims row locking the endpoint lacks | Medium | 5 / 14 | Open |
 | ISS-019 | `.env.example` is empty | Medium | 1 | Open |
 | ISS-020 | `LICENSE` is empty | Low | 14 | Fixed |
+| ISS-021 | Multi-product orders can deadlock | Medium | 5 | Open |
 
 ---
 
 ## ISS-001: Overselling race condition in order creation
 
-**Severity:** High · **Phase:** 5 · **Status:** In progress (branch `feat/inventory-row-locking`)
+**Severity:** High · **Phase:** 5 · **Status:** Fixed
 
-**What:** [orders.py](../app/api/v1/endpoints/orders.py) selects inventory rows with a plain `SELECT`, checks `quantity_available` in Python, subtracts, and lets the ORM write back the computed number.
+**What:** [orders.py](../app/api/v1/endpoints/orders.py) selected inventory rows with a plain `SELECT`, checked `quantity_available` in Python, subtracted, and let the ORM write back the computed number.
 
 **Why it matters:** two concurrent requests for the last unit can both read `1`, both pass validation, and both write `0`. The `quantity_available >= 0` CHECK constraint does not catch it because neither write is negative. Two orders are created for one unit.
 
 **Fix direction:** `select(Inventory)...with_for_update()` so the second transaction waits for the first to commit, then re-reads the updated quantity. Lock rows in a consistent order (for example `ORDER BY product_id`) to avoid deadlocks when orders contain several products. Keep the 409 behaviour. Roadmap items 5.2 and 5.3.
 
 **Done when:** a test with two real, independent, committing sessions ordering the last unit produces exactly one order and one 409.
+
+**Result (2026-11-30):** fixed in `fbba86f` with `.with_for_update()`. `test_concurrent_orders_cannot_oversell_last_unit` failed before the fix and passes after it. Lock ordering is tracked separately as ISS-021.
 
 ## ISS-002: Lock test passes without testing anything
 
@@ -84,11 +87,13 @@ _Last updated: 2026-11-30 (branch `feat/inventory-row-locking`)._
 
 ## ISS-005: Test fixtures cannot exercise concurrency
 
-**Severity:** Medium · **Phase:** 5 / 12 · **Status:** Open
+**Severity:** Medium · **Phase:** 5 / 12 · **Status:** Fixed
 
 **What:** the `db_session` and `client` fixtures in [conftest.py](../tests/conftest.py) wrap each test in one outer transaction on one connection and hand the same session to the app. That isolates tests well but makes real concurrency impossible: there is one connection, and nothing is ever committed.
 
 **Fix direction:** concurrency tests need their own sessions from `TestSessionFactory`, real commits, and explicit cleanup of the rows they create (or a dedicated schema/database). Decide whether the `client` fixture also needs a "real sessions" variant that overrides `get_db_session` with a fresh session per request.
+
+**Result (2026-11-30):** added a `concurrent_client` fixture that gives each request its own committing session (`6c4a1fa`). Tests that use it must clean up their own data. The original fixtures are unchanged.
 
 ## ISS-006: Rollback tests don't exercise a rollback
 
@@ -217,3 +222,13 @@ _Last updated: 2026-11-30 (branch `feat/inventory-row-locking`)._
 **Fix direction:** decide whether to allow reuse. If so, choose a license (see https://choosealicense.com) and add its full text, then mention it in the README. If not, delete the empty file.
 
 **Result (2026-11-30):** added the MIT License text (copyright holder: Bh3ky Inc.) and linked it from the README.
+
+## ISS-021: Multi-product orders can deadlock
+
+**Severity:** Medium · **Phase:** 5 · **Status:** Open
+
+**What:** the locking query in `create_order` can lock several inventory rows and does not ask for them in a defined order. If two transactions lock the same rows in different orders, each can end up waiting for the other.
+
+**Why it matters:** PostgreSQL detects the deadlock and aborts one transaction. The endpoint does not handle that error, so the affected request would fail with a server error. This has not been reproduced here.
+
+**Fix direction:** make every order acquire its inventory locks in the same order. Discuss the design first. Deadlock retry handling is out of scope for GitHub issue #10.

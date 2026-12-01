@@ -14,7 +14,7 @@
 
 An order processing backend built with **FastAPI**, **async SQLAlchemy 2.0**, and **PostgreSQL**, focused on the problems that make ordering systems hard: data consistency, concurrent purchases, and safe retries.
 
-> **Project status:** in active development. Order creation and inventory deduction work. Protection against concurrent overselling is being built now. See [Progress](#progress).
+> **Project status:** in active development. Order creation, inventory deduction, and row locking against concurrent overselling work. Concurrency hardening for multi-product orders is next. See [Progress](#progress).
 
 ## The problem
 
@@ -22,7 +22,7 @@ Order processing directly affects customers and revenue, and its failures are ra
 
 | Failure | Consequence | Planned or current answer |
 | --- | --- | --- |
-| Two customers buy the last unit at the same moment | Overselling | PostgreSQL row-level locks (in progress) |
+| Two customers buy the last unit at the same moment | Overselling | PostgreSQL row-level locks (implemented) |
 | A client times out and retries | Duplicate order | Idempotency keys |
 | Payment processing is slow | Slow or failed requests | Background workers and a transactional outbox |
 | A request fails somewhere in the system | Hard to investigate | Structured logs and correlation IDs |
@@ -35,7 +35,8 @@ Order processing directly affects customers and revenue, and its failures are ra
 - **Exact money arithmetic.** `Decimal` in Python and `NUMERIC(12,2)` in PostgreSQL, never floating point.
 - **Constraints in the database.** CHECK constraints reject negative stock, non-positive quantities, and invalid prices, independently of application code.
 - **A real bug found and fixed.** Splitting one product across several order lines could bypass the stock check. Quantities are now aggregated per product before validation, with regression tests.
-- **Concurrency tested against real PostgreSQL.** Independent sessions show that a second transaction blocks on `SELECT ... FOR UPDATE` and then reads the first one's committed stock.
+- **Overselling prevented with row locks.** Inventory rows are read with `SELECT ... FOR UPDATE` and stay locked until the order commits or rolls back.
+- **The race was reproduced before it was fixed.** A test makes two orders compete for the last unit. Without the lock both succeed; with it, one gets `201` and the other `409`.
 
 ## Progress
 
@@ -45,7 +46,8 @@ Order processing directly affects customers and revenue, and its failures are ra
 | Order creation with validation and totals | Done |
 | Inventory validation and deduction | Done |
 | Concurrency control: locking behaviour proven in tests | Done |
-| Concurrency control: row locks in the order endpoint | **In progress** |
+| Concurrency control: row locks in the order endpoint | Done |
+| Concurrency control: lock ordering for multi-product orders | **In progress** |
 | Idempotent order requests | Planned |
 | Redis caching and rate limiting | Planned |
 | RabbitMQ background processing and transactional outbox | Planned |
@@ -54,9 +56,9 @@ Order processing directly affects customers and revenue, and its failures are ra
 | Structured logging and observability | Planned |
 | Production deployment | Planned |
 
-> **Current limitation:** the order endpoint does not lock inventory rows yet, so concurrent requests can oversell. The locking behaviour has been verified in isolation, and applying it to the endpoint is the next change.
+> **Current limitation:** orders containing several products don't yet request their row locks in a defined order, so concurrent orders could deadlock. This isn't handled yet.
 
-The detailed plan is in the [roadmap](docs/ROADMAP.md), and open defects are tracked in [known issues](docs/ISSUES.md).
+The detailed plan is in the [roadmap](docs/ROADMAP.md), defects are tracked in [known issues](docs/ISSUES.md), and the reasoning behind key choices is in [design decisions](docs/decisions/README.md).
 
 ## Tech stack
 
@@ -80,7 +82,8 @@ flowchart TD
     B -- yes --> C[Combine quantities per product]
     C --> D{All products exist?}
     D -- no --> E404[404]
-    D -- yes --> F{Enough stock for every product?}
+    D -- yes --> L[Lock inventory rows]
+    L --> F{Enough stock for every product?}
     F -- no --> E409[409]
     F -- yes --> G[Deduct stock and build order with price snapshots]
     G --> H[Commit one transaction]
@@ -153,7 +156,8 @@ Tests run against a real PostgreSQL database, not an in-memory substitute, becau
 
 - **API tests** cover validation, persistence, totals, inventory deduction, and rejected orders. Each runs inside a transaction that is rolled back afterwards.
 - **Concurrency tests** use separate sessions that really commit, because a single rolled-back connection cannot reproduce lock contention. They use timeouts to avoid hanging and delete the data they create.
-- **The lock tests were checked by breaking them.** Removing `FOR UPDATE` or the first transaction's stock update makes the row-lock test fail.
+- **The overselling test controls the timing.** It pauses both order requests after they read inventory, so they overlap instead of relying on luck.
+- **Key tests were checked by breaking the code.** For example, removing the endpoint's row lock makes the overselling test fail.
 
 CI runs Ruff lint and format checks, applies migrations, and runs the test suite on pull requests and pushes to `main`.
 
@@ -238,7 +242,7 @@ app/
   schemas/      Pydantic schemas
 alembic/        Database migrations
 tests/          API and concurrency tests
-docs/           Roadmap, known issues, and database design
+docs/           Roadmap, known issues, database design, and design decisions
 ```
 
 ## License
