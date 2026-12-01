@@ -105,7 +105,7 @@ _Last updated: 2026-11-30 (branch `feat/inventory-row-locking`)._
 
 ## ISS-007: `pytest` listed as a runtime dependency
 
-**Severity:** Low · **Phase:** 1 · **Status:** Open
+**Severity:** Low · **Phase:** 1 · **Status:** Done
 
 **What:** `pytest>=9.1.1` was added to `[project].dependencies` in `pyproject.toml` (committed in `27e37d9`). It is already in the `dev` dependency group.
 
@@ -225,7 +225,7 @@ _Last updated: 2026-11-30 (branch `feat/inventory-row-locking`)._
 
 ## ISS-021: Multi-product orders can deadlock
 
-**Severity:** Medium · **Phase:** 5 · **Status:** Open
+**Severity:** Medium · **Phase:** 5 · **Status:** Fixed
 
 **What:** the locking query in `create_order` can lock several inventory rows and does not ask for them in a defined order. If two transactions lock the same rows in different orders, each can end up waiting for the other.
 

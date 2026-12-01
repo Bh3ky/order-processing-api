@@ -47,7 +47,7 @@ Order processing directly affects customers and revenue, and its failures are ra
 | Inventory validation and deduction | Done |
 | Concurrency control: locking behaviour proven in tests | Done |
 | Concurrency control: row locks in the order endpoint | Done |
-| Concurrency control: lock ordering for multi-product orders | **In progress** |
+| Concurrency control: lock ordering for multi-product orders | Done |
 | Idempotent order requests | Planned |
 | Redis caching and rate limiting | Planned |
 | RabbitMQ background processing and transactional outbox | Planned |
@@ -56,7 +56,6 @@ Order processing directly affects customers and revenue, and its failures are ra
 | Structured logging and observability | Planned |
 | Production deployment | Planned |
 
-> **Current limitation:** orders containing several products don't yet request their row locks in a defined order, so concurrent orders could deadlock. This isn't handled yet.
 
 The detailed plan is in the [roadmap](docs/ROADMAP.md), defects are tracked in [known issues](docs/ISSUES.md), and the reasoning behind key choices is in [design decisions](docs/decisions/README.md).
 
