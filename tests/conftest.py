@@ -2,6 +2,7 @@ from collections.abc import AsyncGenerator
 
 import pytest_asyncio
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -58,5 +59,24 @@ async def client(
     try:
         with TestClient(app) as test_client:
             yield test_client
+    finally:
+        app.dependency_overrides.clear()
+
+
+async def get_independent_test_session() -> AsyncGenerator[AsyncSession]:
+    async with TestSessionFactory() as session:
+        yield session
+
+
+@pytest_asyncio.fixture
+async def concurrent_client() -> AsyncGenerator[AsyncClient]:
+    app.dependency_overrides[get_db_session] = get_independent_test_session
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            yield client
     finally:
         app.dependency_overrides.clear()
