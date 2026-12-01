@@ -14,7 +14,7 @@
 
 An order processing backend built with **FastAPI**, **async SQLAlchemy 2.0**, and **PostgreSQL**, focused on the problems that make ordering systems hard: data consistency, concurrent purchases, and safe retries.
 
-> **Project status:** in active development. Order creation, inventory deduction, and row locking against concurrent overselling work. Concurrency hardening for multi-product orders is next. See [Progress](#progress).
+> **Project status:** in active development. Order creation, inventory deduction, and concurrency control using PostgreSQL row-level locks are implemented, including consistent lock ordering for multi-product orders. See [Progress](#progress).
 
 ## The problem
 
