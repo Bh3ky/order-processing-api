@@ -463,9 +463,7 @@ async def test_order_for_unrelated_inventory_does_not_wait_for_lock(
             concurrent_client.post(
                 "/api/v1/orders",
                 json={
-                    "items": [
-                        {"product_id": str(ordered_product_id), "quantity": 1}
-                    ]
+                    "items": [{"product_id": str(ordered_product_id), "quantity": 1}]
                 },
             ),
             timeout=5,
@@ -491,9 +489,7 @@ async def test_order_for_unrelated_inventory_does_not_wait_for_lock(
             await session.execute(delete(Order).where(Order.id.in_(order_ids)))
             await session.execute(
                 delete(Inventory).where(
-                    Inventory.product_id.in_(
-                        [locked_product_id, ordered_product_id]
-                    )
+                    Inventory.product_id.in_([locked_product_id, ordered_product_id])
                 )
             )
             await session.execute(
